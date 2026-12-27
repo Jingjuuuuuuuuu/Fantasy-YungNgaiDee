@@ -432,6 +432,15 @@ jobs:
 
           FEE = 3000
           SITE_URL = os.environ.get("SITE_URL", "")  # full site address, so LINE can load the preview image
+          SEASON = "26-27"
+          member = {int(r["entry"]): r for r in standings}
+          nick = lambda e: member[int(e)]["manager"]  # names as FPL shows them
+          winners_of = lambda w: [int(e) for e in str(w["winner_entry"]).split(",") if e]
+          # weekly titles per person, oldest first (a split week counts for each winner)
+          titles = {}
+          for w in sorted(weekly, key=lambda w: w["gw"]):
+              for e in winners_of(w):
+                  titles.setdefault(e, []).append(w["gw"])
           members = len(standings)
           pot = members * FEE
           gw = max(r["gw"] for r in standings)
@@ -456,13 +465,15 @@ jobs:
           rows_html = []
           for r in standings:
               gap = "" if r["gap"] == 0 else f'<span class="chip">ห่าง <b>{n(r["gap"])}</b></span>'
+              won = len(titles.get(int(r["entry"]), []))
+              crown = f'<span class="chip c-crown">👑 แชมป์วีก <b>{won}</b> ครั้ง</span>' if won else ""
               rows_html.append(f"""
           <li class="row{' money' if r['rank'] <= 6 else ''}">
             {badge(r['rank'])}
             <div class="who"><span class="team">{E(r['team'])}</span><span class="mgr">{E(r['manager'])}</span></div>
             <div class="pts"><span class="pts-num">{n(r['total'])}</span><span class="pts-lbl">แต้ม</span></div>
             <div class="meta">
-              <span class="chip">{gw_tag} <b>{n(r['gw_points'])}</b></span>{gap}
+              <span class="chip">{gw_tag} <b>{n(r['gw_points'])}</b></span>{gap}{crown}
               <span class="chip c-money">ได้แล้ว <b>{n(r['weekly_baht'])}</b> ฿</span>
               <span class="chip c-proj">ถ้าจบวันนี้ <b>{n(r['projected_baht'])}</b> ฿</span>
             </div>
@@ -477,7 +488,7 @@ jobs:
               weeks_html.append(f"""
           <li class="week{' latest' if i == 0 else ''}">
             <span class="w-gw">GW{w['gw']}</span>
-            <span class="w-name">{E(w['winner'])}</span>
+            <span class="w-name">{E(", ".join(nick(e) for e in winners_of(w)))}</span>
             <span class="w-team">{E(w['team'])}</span>
             <span class="w-pts">{n(w['points'])} <small>แต้ม</small></span>
             <span class="w-baht">+{n(w['baht'])} บาท</span>{note}
@@ -491,11 +502,56 @@ jobs:
               weeks_html.insert(0, f"""
           <li class="week pending">
             <span class="w-gw">GW{gw} · รอ FPL ปิดวีก</span>
-            <span class="w-name">{E(", ".join(r["manager"] for r in ahead))}</span>
+            <span class="w-name">{E(", ".join(nick(r["entry"]) for r in ahead))}</span>
             <span class="w-team">{E(", ".join(r["team"] for r in ahead))}</span>
             <span class="w-pts">{n(top)} <small>แต้ม</small></span>
             <span class="w-baht">นำอยู่ · ยังไม่ตัดสิน</span>
           </li>""")
+
+          # ---- weekly titles: count per person, and the same list as text to paste in LINE ----
+          tally_html = ""
+          if titles:
+              items = []
+              for e, gws in sorted(titles.items(), key=lambda kv: (-len(kv[1]), kv[1][0])):
+                  items.append(f"""
+          <li>
+            <span class="t-name">{E(nick(e))}<small>{E(member[e]['team'])}</small></span>
+            <span class="t-gws">{' · '.join(f'GW{g}' for g in gws)}</span>
+            <span class="t-count">{len(gws)}<small>ครั้ง</small></span>
+          </li>""")
+              none_yet = [nick(r["entry"]) for r in standings if int(r["entry"]) not in titles]
+              lines, so_far = [f"Fantasy {SEASON}", ""], {}
+              for w in sorted(weekly, key=lambda w: w["gw"]):
+                  names = []
+                  for e in winners_of(w):
+                      so_far[e] = so_far.get(e, 0) + 1
+                      names.append(nick(e) + (f" ({so_far[e]})" if so_far[e] > 1 else ""))
+                  lines.append(f"วีค {w['gw']} " + ", ".join(names) + (" (แบ่งรางวัล)" if len(names) > 1 else ""))
+              tally_html = f"""
+              <h3 class="tally-h">👑 นับแชมป์ประจำวีก</h3>
+              <ol class="tally">{''.join(items)}</ol>
+              {f'<p class="note">ยังไม่ได้แชมป์: {E(", ".join(none_yet))}</p>' if none_yet else ''}
+              <details class="copybox">
+                <summary>📋 รายชื่อแชมป์แบบข้อความ ไว้วางใน LINE</summary>
+                <pre id="tally-text">{E(chr(10).join(lines))}</pre>
+                <button class="copy" type="button" onclick="copyTally(this)">คัดลอก</button>
+              </details>"""
+
+          COPY_JS = """<script>
+          function copyTally(btn) {
+            var pre = document.getElementById('tally-text');
+            var done = function () { btn.textContent = 'คัดลอกแล้ว ✓'; };
+            var pick = function () {  // fallback: select the text so it can be copied by hand
+              var r = document.createRange(); r.selectNodeContents(pre);
+              var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+              try { if (document.execCommand('copy')) { done(); return; } } catch (e) {}
+              btn.textContent = 'กดค้างที่ข้อความเพื่อคัดลอก';
+            };
+            if (navigator.clipboard && window.isSecureContext) {
+              navigator.clipboard.writeText(pre.innerText).then(done, pick);
+            } else { pick(); }
+          }
+          </script>"""
 
           # ---- special awards ----
           STATUS = {"นำอยู่": "lead", "ถ้าจบวันนี้": "lead", "ตัดสินแล้ว": "done"}
@@ -635,6 +691,18 @@ jobs:
           .week.pending{{border-style:dashed}}
           .week.pending .w-baht{{color:var(--muted)}}
           .prov-note{{font-size:12px;margin:0 0 12px;padding:8px 12px;border-radius:12px;background:rgba(233,0,82,.08);border:1px dashed rgba(233,0,82,.4)}}
+          .c-crown{{background:rgba(212,160,23,.14);border-color:rgba(212,160,23,.45)}}
+          .tally-h{{font-family:"Kanit","Noto Sans Thai",sans-serif;font-size:17px;font-weight:600;margin:16px 0 8px}}
+          .tally{{display:flex;flex-direction:column;gap:6px}}
+          .tally li{{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name count" "gws count";column-gap:12px;align-items:center;padding:9px 14px;background:var(--panel);border:1px solid var(--line);border-radius:14px}}
+          .t-name{{grid-area:name;font-weight:700;font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+          .t-name small{{font-weight:500;font-size:12px;color:var(--muted);margin-left:8px}}
+          .t-gws{{grid-area:gws;font-size:12px;color:var(--muted)}}
+          .t-count{{grid-area:count;font-family:"Kanit","Noto Sans Thai",sans-serif;font-size:24px;font-weight:700;color:var(--pink);font-variant-numeric:tabular-nums;line-height:1}}
+          .t-count small{{font-family:"Noto Sans Thai",sans-serif;font-size:11px;font-weight:500;color:var(--muted);margin-left:3px}}
+          .copybox{{margin-top:12px}}
+          .copybox pre{{white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.6;margin:10px 0;padding:10px 12px;border-radius:10px;background:var(--chip)}}
+          .copy{{font:inherit;font-size:13px;font-weight:700;padding:7px 16px;border-radius:999px;border:1px solid var(--line);background:var(--chip);color:var(--fg);cursor:pointer}}
           .awards{{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}}
           .award{{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;display:flex;flex-direction:column;gap:4px}}
           .a-top{{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}}
@@ -690,7 +758,7 @@ jobs:
             <section>
               <h2>🔥 แชมป์ประจำวีก</h2>
               <p class="sub">แต้มสุทธิสูงสุดของวีก (หักค่า transfer แล้ว) รับ 1% ของกองกลาง · ปัดดูวีกก่อนหน้าได้</p>
-              <ol class="weeks">{''.join(weeks_html)}</ol>
+              <ol class="weeks">{''.join(weeks_html)}</ol>{tally_html}
             </section>
 
             <section>
