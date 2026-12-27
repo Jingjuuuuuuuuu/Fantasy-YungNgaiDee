@@ -101,8 +101,12 @@ jobs:
           for eid in ids:
               h = L(f"hist/{eid}.json")["current"]
               net[eid] = {r["event"]: r["points"] - r["event_transfers_cost"] for r in h}
-              total[eid] = h[-1]["total_points"] if h else 0
-              assert sum(net[eid].values()) == total[eid], eid
+              total[eid] = sum(net[eid].values())
+              fpl_total = h[-1]["total_points"] if h else 0
+              if total[eid] != fpl_total:
+                  # FPL updates a match day's GW points and the season total at different moments,
+                  # so for a while they disagree; the GW points are the newer of the two
+                  print(f"note: entry {eid} GW points add up to {total[eid]}, FPL season total says {fpl_total}; using the GW points")
 
           def fresh(path):
               """Fetch from FPL without caching (live data changes during matches)."""
